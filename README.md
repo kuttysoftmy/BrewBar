@@ -14,7 +14,7 @@ A lightweight, native macOS Menu Bar auto-updater and monitor for Homebrew.
 
 ## Download (macOS Universal: Apple Silicon & Intel)
 
-Download `BrewBar-1.0.0-macOS.dmg` (or `.zip`) from [Releases](https://github.com/kuttysoftmy/BrewBar/releases), drag `BrewBar.app` into **Applications**, and launch it.
+Download `BrewBar-1.0.1-macOS.dmg` (or `.zip`) from [Releases](https://github.com/kuttysoftmy/BrewBar/releases), drag `BrewBar.app` into **Applications**, and launch it.
 
 > **Note for Gatekeeper (ad-hoc signed build)**: If macOS says the app cannot be opened because it is from an unidentified developer, run:
 > ```bash
