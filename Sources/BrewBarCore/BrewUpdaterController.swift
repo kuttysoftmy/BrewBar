@@ -136,8 +136,21 @@ public final class BrewUpdaterController {
         onStateChanged?()
 
         do {
-            try await runBrewChecked(["update"], streamOutput: true)
+            let updateResult = try await runBrew(["update"], streamOutput: true)
+            let updateWarning: String? = updateResult.succeeded
+                ? nil
+                : BrewExecutionError.commandFailed(
+                    arguments: ["update"],
+                    exitCode: updateResult.exitCode,
+                    stderr: updateResult.stderr
+                ).localizedDescription
+
+            if let updateWarning {
+                appendLog("WARNING: \(updateWarning) (continuing outdated check)")
+            }
+
             try await refreshOutdatedList()
+            lastError = updateWarning
 
             let now = Date()
             lastCheckedAt = now
@@ -293,7 +306,7 @@ public final class BrewUpdaterController {
     }
 
     @discardableResult
-    private func runBrewChecked(_ arguments: [String], streamOutput: Bool) async throws -> BrewCommandResult {
+    private func runBrew(_ arguments: [String], streamOutput: Bool) async throws -> BrewCommandResult {
         appendLog("$ brew \(arguments.joined(separator: " "))")
         let handler: (@Sendable (String) -> Void)?
         if streamOutput {
@@ -306,7 +319,12 @@ public final class BrewUpdaterController {
             handler = nil
         }
 
-        let result = try await executor.run(arguments: arguments, onOutput: handler)
+        return try await executor.run(arguments: arguments, onOutput: handler)
+    }
+
+    @discardableResult
+    private func runBrewChecked(_ arguments: [String], streamOutput: Bool) async throws -> BrewCommandResult {
+        let result = try await runBrew(arguments, streamOutput: streamOutput)
         if !result.succeeded {
             if !streamOutput && !result.stderr.isEmpty {
                 appendLog(result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))

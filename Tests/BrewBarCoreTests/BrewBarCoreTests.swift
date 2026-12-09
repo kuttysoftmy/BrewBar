@@ -209,7 +209,7 @@ final class BrewBarCoreTests: XCTestCase {
     }
 
     @MainActor
-    func testHandlesCommandFailure() async {
+    func testPartialUpdateWarningStillLoadsOutdatedAndHandlesFatalError() async {
         let suiteName = "BrewBarCoreTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -218,10 +218,29 @@ final class BrewBarCoreTests: XCTestCase {
         let executor = MockBrewExecutor()
         executor.setResponse(
             forPrefix: "update",
-            result: BrewCommandResult(exitCode: 1, stdout: "", stderr: "fatal: unable to access github")
+            result: BrewCommandResult(exitCode: 1, stdout: "", stderr: "Fetching tap failed")
+        )
+        executor.setResponse(
+            forPrefix: "outdated",
+            result: BrewCommandResult(
+                exitCode: 0,
+                stdout: "{\"formulae\":[{\"name\":\"jq\",\"installed_versions\":[\"1.7\"],\"current_version\":\"1.7.1\",\"pinned\":false}],\"casks\":[]}",
+                stderr: ""
+            )
         )
 
         let controller = BrewUpdaterController(executor: executor, preferences: prefs)
+        await controller.checkNow()
+
+        XCTAssertFalse(controller.isBusy)
+        XCTAssertNotNil(controller.lastError)
+        XCTAssertEqual(controller.outdatedPackages.map(\.name), ["jq"])
+        XCTAssertTrue(controller.logEntries.contains { $0.contains("WARNING:") })
+
+        executor.setResponse(
+            forPrefix: "outdated",
+            result: BrewCommandResult(exitCode: 1, stdout: "", stderr: "outdated check failed")
+        )
         await controller.checkNow()
 
         XCTAssertFalse(controller.isBusy)
