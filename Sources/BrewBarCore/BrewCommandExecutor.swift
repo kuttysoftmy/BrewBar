@@ -17,6 +17,17 @@ public struct BrewCommandResult: Equatable, Sendable {
 public protocol BrewCommandExecuting: Sendable {
     var brewPath: String? { get }
     func run(arguments: [String], onOutput: (@Sendable (String) -> Void)?) async throws -> BrewCommandResult
+    func run(arguments: [String], allowAdminPrompt: Bool, onOutput: (@Sendable (String) -> Void)?) async throws -> BrewCommandResult
+}
+
+public extension BrewCommandExecuting {
+    func run(
+        arguments: [String],
+        allowAdminPrompt: Bool,
+        onOutput: (@Sendable (String) -> Void)?
+    ) async throws -> BrewCommandResult {
+        try await run(arguments: arguments, onOutput: onOutput)
+    }
 }
 
 public enum BrewExecutionError: LocalizedError, Sendable {
@@ -82,6 +93,42 @@ private final class LockedDataBuffer: @unchecked Sendable {
     }
 }
 
+public enum BrewAskpassHelper {
+    public static func ensureAskpassScript(fileManager: FileManager = .default) -> String? {
+        guard let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let dir = appSupport.appendingPathComponent("BrewBar", isDirectory: true)
+        let scriptURL = dir.appendingPathComponent("brewbar-askpass.sh")
+        let script = """
+        #!/bin/sh
+        /usr/bin/osascript - "$1" <<'APPLESCRIPT' 2>/dev/null
+        on run argv
+            set promptMsg to "BrewBar needs your macOS administrator password to install or upgrade a package (.pkg):"
+            if (count of argv) > 0 and (item 1 of argv) is not "" then
+                set promptMsg to "BrewBar needs your macOS administrator password:" & return & (item 1 of argv)
+            end if
+            tell application "SystemUIServer"
+                activate
+                text returned of (display dialog promptMsg with title "BrewBar Authentication" default answer "" with hidden answer buttons {"Cancel", "Authenticate"} default button 2 with icon caution)
+            end tell
+        end run
+        APPLESCRIPT
+        """
+        do {
+            try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+            let needsWrite = (try? String(contentsOf: scriptURL, encoding: .utf8)) != script
+            if needsWrite {
+                try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+            }
+            try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+            return scriptURL.path
+        } catch {
+            return nil
+        }
+    }
+}
+
 public final class SystemBrewExecutor: BrewCommandExecuting, @unchecked Sendable {
     private let customBrewPath: String?
 
@@ -95,6 +142,14 @@ public final class SystemBrewExecutor: BrewCommandExecuting, @unchecked Sendable
 
     public func run(
         arguments: [String],
+        onOutput: (@Sendable (String) -> Void)? = nil
+    ) async throws -> BrewCommandResult {
+        try await run(arguments: arguments, allowAdminPrompt: false, onOutput: onOutput)
+    }
+
+    public func run(
+        arguments: [String],
+        allowAdminPrompt: Bool,
         onOutput: (@Sendable (String) -> Void)? = nil
     ) async throws -> BrewCommandResult {
         guard let executable = brewPath else {
@@ -113,6 +168,16 @@ public final class SystemBrewExecutor: BrewCommandExecuting, @unchecked Sendable
             env["HOMEBREW_COLOR"] = "0"
             if arguments.first != "update" {
                 env["HOMEBREW_NO_AUTO_UPDATE"] = "1"
+            }
+            for certKey in ["SSL_CERT_FILE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO"] {
+                if let val = env[certKey], val.contains("proxy_cert_") || !FileManager.default.fileExists(atPath: val) {
+                    env.removeValue(forKey: certKey)
+                }
+            }
+            if allowAdminPrompt, let askpass = BrewAskpassHelper.ensureAskpassScript() {
+                env["SUDO_ASKPASS"] = askpass
+            } else {
+                env.removeValue(forKey: "SUDO_ASKPASS")
             }
             process.environment = env
 

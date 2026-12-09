@@ -176,6 +176,7 @@ public final class BrewPreferences: @unchecked Sendable {
         static let greedyCasks = "BrewBar.greedyCasks"
         static let cleanupAfterUpgrade = "BrewBar.cleanupAfterUpgrade"
         static let notificationsEnabled = "BrewBar.notificationsEnabled"
+        static let promptForAdmin = "BrewBar.promptForAdmin"
         static let checkInterval = "BrewBar.checkInterval"
         static let lastCheckedAt = "BrewBar.lastCheckedAt"
         static let lastUpgradedAt = "BrewBar.lastUpgradedAt"
@@ -210,6 +211,11 @@ public final class BrewPreferences: @unchecked Sendable {
     public var notificationsEnabled: Bool {
         get { defaults.object(forKey: Keys.notificationsEnabled) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Keys.notificationsEnabled) }
+    }
+
+    public var promptForAdmin: Bool {
+        get { defaults.object(forKey: Keys.promptForAdmin) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Keys.promptForAdmin) }
     }
 
     public var checkInterval: CheckInterval {

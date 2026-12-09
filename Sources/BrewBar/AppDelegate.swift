@@ -47,9 +47,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         action: #selector(toggleNotifications),
         keyEquivalent: ""
     )
+    private let promptAdminItem = NSMenuItem(
+        title: "Prompt for Admin Password (.pkg)",
+        action: #selector(togglePromptForAdmin),
+        keyEquivalent: ""
+    )
     private let runCleanupNowItem = NSMenuItem(
         title: "Run brew cleanup Now",
         action: #selector(runCleanupNow),
+        keyEquivalent: ""
+    )
+    private let runDoctorNowItem = NSMenuItem(
+        title: "Run brew doctor Now",
+        action: #selector(runDoctorNow),
         keyEquivalent: ""
     )
     private let launchAtLoginItem = NSMenuItem(
@@ -136,13 +146,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let optionsRoot = NSMenuItem(title: "Options", action: nil, keyEquivalent: "")
         let optionsSubmenu = NSMenu()
-        for item in [includeCasksItem, greedyCasksItem, cleanupAfterItem, notificationsItem] {
+        for item in [includeCasksItem, greedyCasksItem, cleanupAfterItem, promptAdminItem, notificationsItem] {
             item.target = self
             optionsSubmenu.addItem(item)
         }
         optionsSubmenu.addItem(.separator())
         runCleanupNowItem.target = self
         optionsSubmenu.addItem(runCleanupNowItem)
+        runDoctorNowItem.target = self
+        optionsSubmenu.addItem(runDoctorNowItem)
         optionsRoot.submenu = optionsSubmenu
         menu.addItem(optionsRoot)
 
@@ -262,8 +274,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         greedyCasksItem.state = controller.greedyCasks ? .on : .off
         greedyCasksItem.isEnabled = controller.includeCasks
         cleanupAfterItem.state = controller.cleanupAfterUpgrade ? .on : .off
+        promptAdminItem.state = controller.promptForAdmin ? .on : .off
         notificationsItem.state = controller.notificationsEnabled ? .on : .off
         runCleanupNowItem.isEnabled = hasBrew && !controller.isBusy
+        runDoctorNowItem.isEnabled = hasBrew && !controller.isBusy
 
         if isRunningFromAppBundle {
             launchAtLoginItem.isEnabled = true
@@ -388,8 +402,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.notificationsEnabled.toggle()
     }
 
+    @objc private func togglePromptForAdmin() {
+        controller.promptForAdmin.toggle()
+    }
+
     @objc private func runCleanupNow() {
         Task { await controller.runCleanup() }
+    }
+
+    @objc private func runDoctorNow() {
+        refreshLogWindow()
+        logWindowController.present()
+        Task { await controller.runDoctor() }
     }
 
     @objc private func showLogWindow() {

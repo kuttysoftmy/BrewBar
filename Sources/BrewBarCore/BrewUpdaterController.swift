@@ -7,6 +7,7 @@ public final class BrewUpdaterController {
         case checking
         case upgrading(String)
         case cleaning
+        case checkingHealth
 
         public var label: String {
             switch self {
@@ -18,6 +19,8 @@ public final class BrewUpdaterController {
                 return "Upgrading \(target)…"
             case .cleaning:
                 return "Running brew cleanup…"
+            case .checkingHealth:
+                return "Running brew doctor…"
             }
         }
     }
@@ -71,6 +74,14 @@ public final class BrewUpdaterController {
         get { preferences.notificationsEnabled }
         set {
             preferences.notificationsEnabled = newValue
+            onStateChanged?()
+        }
+    }
+
+    public var promptForAdmin: Bool {
+        get { preferences.promptForAdmin }
+        set {
+            preferences.promptForAdmin = newValue
             onStateChanged?()
         }
     }
@@ -208,12 +219,13 @@ public final class BrewUpdaterController {
                 for: package,
                 greedyCasks: preferences.greedyCasks
             )
-            try await runBrewChecked(args, streamOutput: true)
+            let allowPrompt = package.kind == .cask && preferences.promptForAdmin
+            try await runBrewChecked(args, streamOutput: true, allowAdminPrompt: allowPrompt)
 
             if preferences.cleanupAfterUpgrade {
                 status = .cleaning
                 onStateChanged?()
-                try await runBrewChecked(["cleanup"], streamOutput: true)
+                await runOptionalCleanup()
             }
 
             try await refreshOutdatedList()
@@ -248,9 +260,32 @@ public final class BrewUpdaterController {
         }
     }
 
+    public func runDoctor() async {
+        guard !isBusy else { return }
+
+        lastError = nil
+        status = .checkingHealth
+        onStateChanged?()
+
+        do {
+            let result = try await runBrew(["doctor"], streamOutput: true, allowAdminPrompt: false)
+            if result.succeeded {
+                appendLog("brew doctor: Your system is ready to brew.")
+            } else {
+                appendLog("brew doctor finished with warnings (exit code \(result.exitCode)).")
+            }
+            status = .idle
+            onStateChanged?()
+        } catch {
+            handleError(error)
+        }
+    }
+
     private func performUpgradeAll(packages: [BrewOutdatedPackage], triggeredAutomatically: Bool) async {
         let formulae = packages.filter { $0.kind == .formula }.map(\.name)
         let casks = packages.filter { $0.kind == .cask }.map(\.name)
+        let allowPrompt = !triggeredAutomatically && preferences.promptForAdmin
+        var failedCasks: [(name: String, reason: String)] = []
 
         do {
             if !formulae.isEmpty {
@@ -262,18 +297,37 @@ public final class BrewUpdaterController {
             if !casks.isEmpty {
                 status = .upgrading(casks.count == 1 ? casks[0] : "\(casks.count) casks")
                 onStateChanged?()
-                var caskArgs = ["upgrade", "--cask"]
+                var baseArgs = ["upgrade", "--cask"]
                 if preferences.greedyCasks {
-                    caskArgs.append("--greedy")
+                    baseArgs.append("--greedy")
                 }
-                caskArgs.append(contentsOf: casks)
-                try await runBrewChecked(caskArgs, streamOutput: true)
+
+                do {
+                    try await runBrewChecked(baseArgs + casks, streamOutput: true, allowAdminPrompt: allowPrompt)
+                } catch {
+                    if casks.count == 1 {
+                        failedCasks.append((casks[0], friendlyUpgradeFailure(for: casks[0], error: error, prompted: allowPrompt)))
+                    } else {
+                        appendLog("Batch cask upgrade encountered an issue; retrying casks individually…")
+                        for cask in casks {
+                            status = .upgrading(cask)
+                            onStateChanged?()
+                            do {
+                                try await runBrewChecked(baseArgs + [cask], streamOutput: true, allowAdminPrompt: allowPrompt)
+                            } catch let caskError {
+                                let msg = friendlyUpgradeFailure(for: cask, error: caskError, prompted: allowPrompt)
+                                failedCasks.append((cask, msg))
+                                appendLog("SKIPPED \(cask): \(msg)")
+                            }
+                        }
+                    }
+                }
             }
 
             if preferences.cleanupAfterUpgrade {
                 status = .cleaning
                 onStateChanged?()
-                try await runBrewChecked(["cleanup"], streamOutput: true)
+                await runOptionalCleanup()
             }
 
             try await refreshOutdatedList()
@@ -282,6 +336,17 @@ public final class BrewUpdaterController {
             lastUpgradedAt = now
             preferences.lastUpgradedAt = now
             status = .idle
+
+            if !failedCasks.isEmpty {
+                let summary = failedCasks.map { "\($0.name): \($0.reason)" }.joined(separator: "; ")
+                lastError = summary
+                onStateChanged?()
+                if preferences.notificationsEnabled {
+                    onNotify?("BrewBar Partial Upgrade", summary)
+                }
+                return
+            }
+
             onStateChanged?()
 
             if preferences.notificationsEnabled {
@@ -290,6 +355,32 @@ public final class BrewUpdaterController {
             }
         } catch {
             handleError(error)
+        }
+    }
+
+    private func friendlyUpgradeFailure(for name: String, error: Error, prompted: Bool) -> String {
+        let desc = error.localizedDescription.lowercased()
+        if desc.contains("terminal is required") || desc.contains("no askpass") || desc.contains("password") {
+            return prompted
+                ? "administrator authentication cancelled or failed"
+                : "requires administrator password (click \(name) in BrewBar to authenticate)"
+        }
+        return error.localizedDescription
+    }
+
+    private func runOptionalCleanup() async {
+        do {
+            let result = try await runBrew(["cleanup"], streamOutput: true)
+            if !result.succeeded {
+                let err = BrewExecutionError.commandFailed(
+                    arguments: ["cleanup"],
+                    exitCode: result.exitCode,
+                    stderr: result.stderr
+                ).localizedDescription
+                appendLog("WARNING: \(err) (upgrade itself succeeded)")
+            }
+        } catch {
+            appendLog("WARNING: brew cleanup skipped: \(error.localizedDescription)")
         }
     }
 
@@ -306,7 +397,11 @@ public final class BrewUpdaterController {
     }
 
     @discardableResult
-    private func runBrew(_ arguments: [String], streamOutput: Bool) async throws -> BrewCommandResult {
+    private func runBrew(
+        _ arguments: [String],
+        streamOutput: Bool,
+        allowAdminPrompt: Bool = false
+    ) async throws -> BrewCommandResult {
         appendLog("$ brew \(arguments.joined(separator: " "))")
         let handler: (@Sendable (String) -> Void)?
         if streamOutput {
@@ -319,12 +414,16 @@ public final class BrewUpdaterController {
             handler = nil
         }
 
-        return try await executor.run(arguments: arguments, onOutput: handler)
+        return try await executor.run(arguments: arguments, allowAdminPrompt: allowAdminPrompt, onOutput: handler)
     }
 
     @discardableResult
-    private func runBrewChecked(_ arguments: [String], streamOutput: Bool) async throws -> BrewCommandResult {
-        let result = try await runBrew(arguments, streamOutput: streamOutput)
+    private func runBrewChecked(
+        _ arguments: [String],
+        streamOutput: Bool,
+        allowAdminPrompt: Bool = false
+    ) async throws -> BrewCommandResult {
+        let result = try await runBrew(arguments, streamOutput: streamOutput, allowAdminPrompt: allowAdminPrompt)
         if !result.succeeded {
             if !streamOutput && !result.stderr.isEmpty {
                 appendLog(result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
